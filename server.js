@@ -2,7 +2,10 @@ import express from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import dotenv from 'dotenv';
+import axios from 'axios';
 import { verifyToken, authorizeRole } from './middleware/auth.js';
+import upload from './config/multer.js';
+import uploadToCloudinary from './utils/imageUpload.js';
 
 dotenv.config();
 
@@ -13,8 +16,10 @@ app.use(express.json());
 
 let products = [];
 let users = [];
+let todos = [];
 let nextId = 1;
 let nextUserId = 1;
+let nextTodoId = 1;
 
 app.post('/auth/register', async (req, res) => {
     const { username, password, role } = req.body;
@@ -75,23 +80,43 @@ app.post('/auth/login', async (req, res) => {
     });
 });
 
-app.post('/products', verifyToken, authorizeRole('admin'), (req, res) => {
-    const { name, price, description } = req.body;
+app.post('/products', verifyToken, authorizeRole('admin'), upload.single('image'), async (req, res) => {
+    try {
+        console.log('req.body:', req.body);
+        console.log('req.file:', req.file);
 
-    if (!name || !price) {
-        return res.status(400).json({ error: 'Name and price are required' });
+        const { name, price, description } = req.body;
+
+        if (!name || !price) {
+            return res.status(400).json({ error: 'Name and price are required' });
+        }
+
+        let imageUrl = '';
+
+        if (req.file) {
+            console.log('Uploading image to cloudinary...');
+            imageUrl = await uploadToCloudinary(req.file.buffer);
+            console.log('Image uploaded successfully:', imageUrl);
+        }
+
+        const newProduct = {
+            id: nextId++,
+            name,
+            price: parseFloat(price),
+            description: description || '',
+            imageUrl: imageUrl,
+            createdAt: new Date().toISOString()
+        };
+
+        products.push(newProduct);
+        res.status(201).json(newProduct);
+    } catch (error) {
+         console.error('Error creating product:', error);
+         res.status(500).json({
+            error: 'Failed to create product',
+            details: error.message
+         });
     }
-
-    const newProduct = {
-        id: nextId++,
-        name,
-        price,
-        description: description || '',
-        createdAt: new Date().toISOString()
-    };
-
-    products.push(newProduct);
-    res.status(201).json(newProduct);
 });
 
 app.get('/products', verifyToken, (req, res) => {
@@ -109,25 +134,42 @@ app.get('/products/:id', verifyToken, (req, res) => {
     res.json(product);
 });
 
-app.put('/products/:id', verifyToken, authorizeRole('admin'), (req, res) => {
-    const id = parseInt(req.params.id);
-    const { name, price, description } = req.body;
+app.put('/products/:id', verifyToken, authorizeRole('admin'), upload.single('image'), async (req, res) => {
+    try {
+        const id = parseInt(req.params.id);
+        const { name, price, description } = req.body;
 
-    const productIndex = products.findIndex(p => p.id === id);
+        const productIndex = products.findIndex(p => p.id === id);
 
-    if (productIndex === -1) {
-        return res.status(404).json({ error: 'Product not found' });
+        if (productIndex === -1) {
+            return res.status(404).json({ error: 'Product not found' });
+        }
+
+        let imageUrl = products[productIndex].imageUrl
+
+        if (req.file) {
+            console.log('Uploading image to cloudinary...');
+            imageUrl = await uploadToCloudinary(req.file.buffer);
+            console.log('New image uploaded:', imageUrl);
+        }
+
+        products[productIndex] = {
+            ...products[productIndex],
+            name: name || products[productIndex].name,
+            price: price ? parseFloat(price) : products[productIndex].price,
+            description: description !== undefined ? description : products[productIndex].description,
+            imageUrl: imageUrl,
+            updatedAt: new Date().toISOString()
+        };
+
+        res.json(products[productIndex]);
+    } catch (error) {
+        console.error('Error updating product:', error);
+        res.status(500).json({
+            error: 'Failed to update product',
+            details: error.message
+        });
     }
-
-    products[productIndex] = {
-        ...products[productIndex],
-        name: name || products[productIndex].name,
-        price: price || products[productIndex].price,
-        description: description !== undefined ? description : products[productIndex].description,
-        updatedAt: new Date().toISOString()
-    };
-
-    res.json(products[productIndex]);
 });
 
 
@@ -145,6 +187,57 @@ app.delete('/products/:id', verifyToken, authorizeRole('admin'), (req, res) => {
         product: deletedProduct
     });
 });
+
+app.get('/api/fetch-todo', verifyToken, async (req, res) => {
+    try {
+        console.log('Fetching data from external API...');
+
+        const response = await axios.get('https://jsonplaceholder.typicode.com/todos/1');
+
+        console.log('External API response:', response.data);
+
+        const todoData = {
+            id: nextTodoId++,
+            externalId: response.data.id,
+            userId: response.data.userId,
+            title: response.data.title,
+            completed: response.data.completed,
+            fetchedAt: new Date().toISOString()
+        };
+
+        todos.push(todoData);
+
+        res.status(200).json({
+            message: 'Todo fetched and saved successfully',
+            data: todoData,
+            totalTodos: todos.length
+        });
+    } catch (error) {
+        console.error('Error fetching external API:', error);
+        res.status(500).json({
+            error: 'Failed to fetch external data',
+            details: error.message
+        });
+    }
+});
+
+app.get('/api/todos', verifyToken, (req, res) => {
+    res.json({
+        count: todos.length,
+        todos: todos
+    });
+});
+
+app.get('/api/todos/:id', verifyToken, (req, res) => {
+    const id = parseInt(req.params.id);
+    const todo = todos.find(t => t.id === id);
+
+    if (!todo) {
+        return res.status(404).json({ error: 'Todo not found' });
+    }
+
+    res.json(todo);
+})
 
 app.listen(PORT, () => {
     console.log(`Server is running on http://localhost:${PORT}`);
